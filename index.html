@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>StudyFlow</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"></script>
+    <script>
+        // Impostazione corretta del worker per far leggere il PDF
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+    </script>
+    
+    <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+    
+    <style>
+        :root {
+            --bg-color: #f2f2f7;
+            --surface: #ffffff;
+            --text-main: #1c1c1e;
+            --text-muted: #8e8e93;
+            --blue: #007aff;
+            --red: #ff3b30;
+            --green: #34c759;
+            --mask-color: #2c3e50;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg-color: #000000;
+                --surface: #1c1c1e;
+                --text-main: #f2f2f7;
+                --text-muted: #98989d;
+            }
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        header {
+            display: flex; 
+            justify-content: space-between; 
+            align-items: center;
+            padding: 15px 20px; 
+            background-color: var(--surface);
+            box-shadow: 0 1px 10px rgba(0,0,0,0.05); 
+            z-index: 10;
+        }
+
+        h1 { margin: 0; font-size: 22px; font-weight: 700; }
+        .stats { font-size: 14px; color: var(--text-muted); font-weight: 500;}
+
+        #viewer-container {
+            flex-grow: 1; 
+            position: relative; 
+            margin: 15px;
+            background-color: var(--surface); 
+            border-radius: 20px;
+            overflow: auto; 
+            display: flex; 
+            justify-content: center;
+            align-items: center; 
+            box-shadow: 0 4px 15px rgba(0,0,0,0.03);
+        }
+
+        #pdf-wrapper { position: relative; }
+        canvas { display: block; max-width: 100%; height: auto; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+
+        .text-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        
+        .text-mask { 
+            position: absolute; 
+            background-color: var(--mask-color); 
+            color: transparent; 
+            border-radius: 4px; 
+            transition: background-color 0.2s ease; 
+        }
+        
+        .show-solution .text-mask { background-color: transparent; }
+
+        #page-info {
+            position: absolute; 
+            top: 10px; 
+            left: 50%; 
+            transform: translateX(-50%);
+            background: rgba(0,0,0,0.6); 
+            color: white; 
+            padding: 5px 15px;
+            border-radius: 20px; 
+            font-size: 12px; 
+            backdrop-filter: blur(10px); 
+            z-index: 20; 
+            display: none;
+        }
+
+        .dock {
+            padding: 20px; 
+            padding-bottom: env(safe-area-inset-bottom, 20px);
+            display: flex; 
+            gap: 10px; 
+            justify-content: center;
+            background-color: var(--surface); 
+            box-shadow: 0 -1px 15px rgba(0,0,0,0.05);
+        }
+
+        button, .file-upload-label {
+            border: none; 
+            padding: 15px 20px; 
+            border-radius: 15px;
+            font-size: 16px; 
+            font-weight: 600; 
+            color: white; 
+            cursor: pointer;
+            transition: transform 0.1s; 
+            flex: 1; 
+            max-width: 200px; 
+            text-align: center;
+        }
+
+        button:active, .file-upload-label:active { transform: scale(0.95); }
+        button:disabled { opacity: 0.5; pointer-events: none; }
+
+        .btn-wrong { background-color: var(--red); }
+        .btn-show { background-color: var(--blue); flex: 1.5; max-width: 250px;}
+        .btn-correct { background-color: var(--green); }
+        .file-upload-label { background-color: var(--text-muted); display: block; }
+        input[type="file"] { display: none; }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>StudyO</h1>
+        <div class="stats" id="stats-text">Carica un PDF</div>
+    </header>
+
+    <div id="viewer-container">
+        <div id="page-info">📄 Pagina: <span id="page-num"></span></div>
+        <div id="pdf-wrapper">
+            <canvas id="pdf-canvas"></canvas>
+            <div id="text-layer" class="text-layer"></div>
+        </div>
+    </div>
+
+    <div class="dock">
+        <label class="file-upload-label">
+            📂 PDF
+            <input type="file" id="file-input" accept="application/pdf" multiple>
+        </label>
+        <button id="btn-wrong" class="btn-wrong" disabled>❌</button>
+        <button id="btn-show" class="btn-show" disabled>👁️ Mostra</button>
+        <button id="btn-correct" class="btn-correct" disabled>✅</button>
+    </div>
+
+    <script>
+        let slides = [];
+        let currentSlide = null;
+        let isSolutionVisible = false;
+        let correctCount = 0;
+
+        const fileInput = document.getElementById('file-input');
+        const canvas = document.getElementById('pdf-canvas');
+        const ctx = canvas.getContext('2d');
+        const textLayer = document.getElementById('text-layer');
+        const statsText = document.getElementById('stats-text');
+        const pageInfo = document.getElementById('page-info');
+        const pageNumSpan = document.getElementById('page-num');
+        
+        const btnWrong = document.getElementById('btn-wrong');
+        const btnShow = document.getElementById('btn-show');
+        const btnCorrect = document.getElementById('btn-correct');
+
+        fileInput.addEventListener('change', async (e) => {
+            const files = e.target.files;
+            if (files.length === 0) return;
+
+            slides = [];
+            correctCount = 0;
+            statsText.innerText = "Caricamento...";
+
+            try {
+                for (let file of files) {
+                    const arrayBuffer = await file.arrayBuffer();
+                    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+                    
+                    for (let i = 1; i <= pdf.numPages; i++) {
+                        slides.push({ pdf: pdf, pageNum: i, filename: file.name });
+                    }
+                }
+
+                slides.sort(() => Math.random() - 0.5);
+                enableButtons();
+                nextSlide();
+            } catch (err) {
+                alert("Errore caricamento PDF. Assicurati di essere connesso a Internet la prima volta.");
+                statsText.innerText = "Errore PDF";
+            }
+        });
+
+        function updateStats() {
+            const totalActive = slides.length + (currentSlide ? 1 : 0);
+            statsText.innerText = `✅ ${correctCount} | 🔄 ${totalActive}`;
+            
+            if (currentSlide) {
+                pageInfo.style.display = "block";
+                pageNumSpan.innerText = isSolutionVisible 
+                    ? `${currentSlide.pageNum} | 📁 ${currentSlide.filename}` 
+                    : `${currentSlide.pageNum}`;
+            } else {
+                pageInfo.style.display = "none";
+            }
+        }
+
+        async function nextSlide() {
+            if (slides.length === 0) {
+                finishSession();
+                return;
+            }
+
+            const randomIndex = Math.floor(Math.random() * slides.length);
+            currentSlide = slides.splice(randomIndex, 1)[0];
+            
+            isSolutionVisible = false;
+            textLayer.classList.remove("show-solution");
+            
+            await renderSlide(currentSlide);
+            updateStats();
+        }
+
+        async function renderSlide(slideData) {
+            const page = await slideData.pdf.getPage(slideData.pageNum);
+            const container = document.getElementById('viewer-container');
+            const viewportMobile = page.getViewport({ scale: 1 });
+            
+            // Calcolo scala per far entrare la slide nello schermo
+            const scale = Math.min(
+                (container.clientWidth - 20) / viewportMobile.width,
+                (container.clientHeight - 20) / viewportMobile.height
+            );
+            
+            const viewport = page.getViewport({ scale: scale });
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+
+            await page.render({ canvasContext: ctx, viewport: viewport }).promise;
+
+            const textContent = await page.getTextContent();
+            textLayer.innerHTML = ''; 
+
+            textContent.items.forEach(item => {
+                if (!item.str.trim()) return;
+                
+                const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+                const fontHeight = Math.sqrt((tx[2] * tx[2]) + (tx[3] * tx[3]));
+                
+                const mask = document.createElement('div');
+                mask.className = 'text-mask';
+                mask.style.left = `${tx[4]}px`;
+                mask.style.top = `${tx[5] - fontHeight}px`;
+                mask.style.width = `${item.width * scale}px`;
+                mask.style.height = `${fontHeight * 1.2}px`;
+                
+                textLayer.appendChild(mask);
+            });
+        }
+
+        btnShow.addEventListener('click', () => {
+            isSolutionVisible = !isSolutionVisible;
+            if (isSolutionVisible) {
+                textLayer.classList.add("show-solution");
+            } else {
+                textLayer.classList.remove("show-solution");
+            }
+            updateStats();
+        });
+
+        btnCorrect.addEventListener('click', () => {
+            if (!currentSlide) return;
+            correctCount++;
+            nextSlide();
+        });
+
+        btnWrong.addEventListener('click', () => {
+            if (!currentSlide) return;
+            slides.push(currentSlide);
+            nextSlide();
+        });
+
+        function enableButtons() {
+            btnWrong.disabled = false;
+            btnShow.disabled = false;
+            btnCorrect.disabled = false;
+        }
+
+        function finishSession() {
+            currentSlide = null;
+            btnWrong.disabled = true;
+            btnShow.disabled = true;
+            btnCorrect.disabled = true;
+            
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            textLayer.innerHTML = '';
+            statsText.innerText = "🎉 Completato!";
+            pageInfo.style.display = "none";
+            
+            // Animazione Confetti
+            var duration = 3 * 1000;
+            var end = Date.now() + duration;
+            (function frame() {
+                confetti({ particleCount: 5, angle: 60, spread: 55, origin: { x: 0 }, colors: ['#ff3b30', '#007aff', '#34c759'] });
+                confetti({ particleCount: 5, angle: 120, spread: 55, origin: { x: 1 }, colors: ['#ff3b30', '#007aff', '#34c759'] });
+                if (Date.now() < end) requestAnimationFrame(frame);
+            }());
+        }
+    </script>
+</body>
+</html>
